@@ -11,7 +11,7 @@ on:
       - master
 
 concurrency:
-  group: deploy-staging-${{ github.ref }}
+  group: deploy-staging-proxmox
   cancel-in-progress: true
 
 jobs:

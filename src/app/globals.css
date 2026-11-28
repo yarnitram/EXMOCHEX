@@ -13,6 +13,11 @@
 :root {
   color-scheme: light;
 
+  /* Typography */
+  --font-newsreader: "Newsreader", Georgia, serif;
+  --font-plex-sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --font-plex-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
   /* Surfaces (light) */
   --ink: #1e1b2e;          /* primary text */
   --paper: #f6f6fb;        /* page background */
