@@ -3,12 +3,11 @@ name: Staging CI/CD Pipeline
 on:
   push:
     branches:
-      - main
       - master
   pull_request:
     branches:
-      - main
       - master
+      - main
 
 concurrency:
   group: deploy-staging-proxmox
@@ -50,13 +49,14 @@ jobs:
   deploy:
     name: Deploy to Proxmox LXC Staging
     needs: test
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: [self-hosted, linux]
     steps:
       - name: Pull Latest Changes & Rebuild Containers
         run: |
           cd /opt/exmochex
           git fetch origin
-          git reset --hard origin/${{ github.ref_name }}
+          git reset --hard origin/master
           docker compose up -d --build --remove-orphans --force-recreate
+          docker image prune -f
           docker compose ps
