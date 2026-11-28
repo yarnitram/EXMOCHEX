@@ -44,6 +44,8 @@ const MEXC_WS_URL = "wss://contract.mexc.com/edge";
 let inMemoryWatchlist = [];
 let inMemoryTrades = [];
 let inMemorySettings = {};
+let inMemoryAlarmsByUser = {};
+let inMemoryAlarmConfigs = {};
 let subscribedSymbols = new Set();
 let ws = null;
 let wsConnected = false;
@@ -141,7 +143,7 @@ function desktopNotify(title, body) {
 // ------------------------------------------------------------------ State Sync from Supabase
 async function syncDatabaseState() {
   try {
-    const [watchlist, trades, settingsRows] = await Promise.all([
+    const [watchlist, trades, settingsRows, appSettingsRows] = await Promise.all([
       supabase(
         "/rest/v1/watchlist_items?select=id,user_id,symbol,trigger_price,trigger_direction,entry_price,stop_loss,take_profit,order_type,notes,alert_fired,screenshot_url,screenshot_urls,trigger_created_at,added_at&alert_fired=eq.false"
       ),
@@ -151,6 +153,9 @@ async function syncDatabaseState() {
       supabase(
         "/rest/v1/user_settings?select=user_id,discord_webhook_url,discord_webhooks,notify_discord,telegram_destinations,notify_telegram,notify_desktop"
       ),
+      supabase(
+        "/rest/v1/app_settings?select=key,value&or=(key.like.price_alarms:*,key.like.alarm_config:*)"
+      ).catch(() => []),
     ]);
 
     inMemoryWatchlist = Array.isArray(watchlist) ? watchlist.filter((i) => i.trigger_price != null) : [];
@@ -162,10 +167,37 @@ async function syncDatabaseState() {
     }
     inMemorySettings = map;
 
+    const alarmsMap = {};
+    const configsMap = {};
+    if (Array.isArray(appSettingsRows)) {
+      for (const row of appSettingsRows) {
+        if (!row?.key || !row?.value) continue;
+        try {
+          if (row.key.startsWith("price_alarms:")) {
+            const uId = row.key.slice("price_alarms:".length);
+            const parsed = JSON.parse(row.value);
+            if (Array.isArray(parsed)) alarmsMap[uId] = parsed;
+          } else if (row.key.startsWith("alarm_config:")) {
+            const uId = row.key.slice("alarm_config:".length);
+            configsMap[uId] = JSON.parse(row.value);
+          }
+        } catch {}
+      }
+    }
+    inMemoryAlarmsByUser = alarmsMap;
+    inMemoryAlarmConfigs = configsMap;
+
     // Update WebSocket symbol subscriptions
     const currentSymbols = new Set();
     for (const item of inMemoryWatchlist) currentSymbols.add(item.symbol.toUpperCase());
     for (const trade of inMemoryTrades) currentSymbols.add(trade.symbol.toUpperCase());
+    for (const list of Object.values(inMemoryAlarmsByUser)) {
+      for (const alm of list) {
+        if (alm.status === "active" && alm.symbol) {
+          currentSymbols.add(alm.symbol.toUpperCase());
+        }
+      }
+    }
 
     if (wsConnected && ws && ws.readyState === WebSocket.OPEN) {
       for (const sym of currentSymbols) {
@@ -459,6 +491,142 @@ async function handlePriceTick(symbol, price) {
       // Desktop
       if (settings?.notify_desktop !== false) {
         desktopNotify(title, msg);
+      }
+    }
+  }
+
+  // 3. Check Price Alarms (Target Hits & X% Early Warnings)
+  for (const [userId, userAlarms] of Object.entries(inMemoryAlarmsByUser)) {
+    if (!Array.isArray(userAlarms)) continue;
+    let modified = false;
+
+    for (const alm of userAlarms) {
+      if (alm.status !== "active" || !alm.symbol || alm.symbol.toUpperCase() !== symbol.toUpperCase()) {
+        continue;
+      }
+
+      const targetPrice = Number(alm.target_price);
+      if (!Number.isFinite(targetPrice) || targetPrice <= 0) continue;
+
+      if (alm.repeat_mode === "recurring" && alm.triggered_at) {
+        if (Date.now() - new Date(alm.triggered_at).getTime() < 60000) continue;
+      }
+
+      const isAbove = alm.direction !== "below";
+      const targetHit = isAbove ? price >= targetPrice : price <= targetPrice;
+
+      let eventFired = null;
+      if (targetHit) {
+        eventFired = "target_hit";
+        alm.triggered_at = new Date().toISOString();
+        alm.triggered_price = price;
+        alm.updated_at = alm.triggered_at;
+        if (alm.repeat_mode === "recurring") {
+          alm.early_fired_at = null;
+        } else {
+          alm.status = "triggered";
+        }
+        modified = true;
+      } else if (Number(alm.early_warning_pct) > 0 && !alm.early_fired_at) {
+        const pct = Number(alm.early_warning_pct);
+        const earlyPrice =
+          alm.early_warning_price != null
+            ? Number(alm.early_warning_price)
+            : targetPrice * (isAbove ? 1 - pct / 100 : 1 + pct / 100);
+        const earlyHit = isAbove ? price >= earlyPrice : price <= earlyPrice;
+        if (earlyHit) {
+          eventFired = "early_warning";
+          alm.early_fired_at = new Date().toISOString();
+          alm.updated_at = alm.early_fired_at;
+          modified = true;
+        }
+      }
+
+      if (!eventFired) continue;
+
+      const cleanSym = alm.symbol.replace(/_USDT$/i, "");
+      const distPct = ((Math.abs(targetPrice - price) / targetPrice) * 100).toFixed(2);
+      const isEarly = eventFired === "early_warning";
+      const title = isEarly
+        ? `⚠️ ${cleanSym} Early Alarm (${alm.early_warning_pct}% before hit)`
+        : `🚨 ${cleanSym} Price Alarm Hit at $${price}!`;
+      const msg = isEarly
+        ? `${cleanSym}/USDT is at $${price} (${distPct}% from target $${targetPrice}).${alm.notes ? ` Note: ${alm.notes}` : ""}`
+        : `${cleanSym}/USDT crossed ${alm.direction.toUpperCase()} target alarm $${targetPrice} (Mark: $${price}).${alm.notes ? ` Note: ${alm.notes}` : ""}`;
+
+      console.log(`[${stamp()}] ${title} | ${msg}`);
+
+      // In-app notification
+      try {
+        await supabase("/rest/v1/notifications", {
+          method: "POST",
+          body: JSON.stringify({
+            user_id: userId,
+            type: "watchlist_trigger",
+            title,
+            message: msg,
+            link: "/alarms",
+            read: false,
+          }),
+          headers: { Prefer: "return=minimal" },
+        });
+      } catch {}
+
+      // Dedicated Alarm Discord Channel fan-out
+      const alarmCfg = inMemoryAlarmConfigs[userId] || {};
+      const shouldSendDiscord = isEarly
+        ? alarmCfg.notify_early_discord !== false
+        : alarmCfg.notify_target_discord !== false;
+
+      if (shouldSendDiscord) {
+        const urls = new Set();
+        if (alm.custom_discord_webhook && alm.custom_discord_webhook.startsWith("https://discord")) {
+          urls.add(alm.custom_discord_webhook.trim());
+        } else if (Array.isArray(alarmCfg.discord_webhooks)) {
+          for (const ch of alarmCfg.discord_webhooks) {
+            if (ch && ch.enabled !== false && ch.url && ch.url.startsWith("https://discord")) {
+              urls.add(ch.url.trim());
+            }
+          }
+        }
+        if (alarmCfg.also_notify_main_channels) {
+          const mainSettings = inMemorySettings[userId];
+          const mainUrls = Array.isArray(mainSettings?.discord_webhooks)
+            ? mainSettings.discord_webhooks
+            : mainSettings?.discord_webhook_url
+            ? [mainSettings.discord_webhook_url]
+            : [];
+          for (const u of mainUrls) {
+            if (u && u.startsWith("https://discord")) urls.add(u.trim());
+          }
+        }
+        for (const webhookUrl of urls) {
+          fetch(webhookUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              username: "MOCHEX Price Alarm Radar",
+              content: `🔔 **${title}**\n${msg}`,
+            }),
+            signal: AbortSignal.timeout(8000),
+          }).catch(() => {});
+        }
+      }
+    }
+
+    if (modified) {
+      try {
+        await supabase("/rest/v1/app_settings?on_conflict=key", {
+          method: "POST",
+          headers: { Prefer: "resolution=merge-duplicates,return=minimal" },
+          body: JSON.stringify({
+            key: `price_alarms:${userId}`,
+            value: JSON.stringify(userAlarms),
+            updated_at: new Date().toISOString(),
+          }),
+        });
+      } catch (e) {
+        console.error("Failed to persist alarm hit in watcher:", e.message);
       }
     }
   }

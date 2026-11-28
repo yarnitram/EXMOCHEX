@@ -15,6 +15,7 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/analytics") ||
     pathname.startsWith("/risk") ||
     pathname.startsWith("/watchlist") ||
+    pathname.startsWith("/alarms") ||
     pathname.startsWith("/screener") ||
     pathname.startsWith("/token") ||
     pathname.startsWith("/chart") ||
@@ -55,6 +56,7 @@ export const config = {
     "/analytics/:path*",
     "/risk/:path*",
     "/watchlist/:path*",
+    "/alarms/:path*",
     "/screener/:path*",
     "/token/:path*",
     "/chart/:path*",
