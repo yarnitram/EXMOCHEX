@@ -78,7 +78,7 @@ Push both branches to GitHub:
 git push origin master
 git push origin main
 ```
-*The GitHub Actions runner on the Proxmox LXC will automatically validate builds/tests and deploy the updated Docker containers to staging (`https://staging.ymatt.online`).*
+*The GitHub Actions runner on the Proxmox LXC will automatically validate builds/tests and deploy the updated Docker containers to staging (`https://staging.smartermarketerproject.com`).*
 
 ### Step 6: Prune Merged Branch
 Delete the completed feature branch locally and remotely:

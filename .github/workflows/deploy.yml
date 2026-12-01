@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     env:
-      NEXT_PUBLIC_SUPABASE_URL: "https://sup.ymatt.online"
+      NEXT_PUBLIC_SUPABASE_URL: "https://sup.smartermarketerproject.com"
       NEXT_PUBLIC_SUPABASE_ANON_KEY: "ci-build-placeholder-key"
       NEXT_TELEMETRY_DISABLED: 1
     steps:
